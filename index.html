@@ -54,9 +54,10 @@ button { font: inherit; color: inherit; }
 #stage iframe { position: absolute; top: 0; left: 0; width: 100%; height: 100%; border: 0; display: block; background: var(--paper); }
 /* today's house over the old one, cut at the slider by a box that hides what lies left of it (overflow: every browser clips it
    alike, also over 3D); the frame in it is as wide as the picture and ends where it ends, so the house stays where it is */
-#faClip { position: absolute; top: 0; bottom: 0; right: 0; left: 50%; overflow: hidden; pointer-events: none; }
+#faClip { position: absolute; top: 0; bottom: 0; right: 0; left: 50%; overflow: hidden; pointer-events: none; z-index: 1; }   /* its own layer: the cut holds over 3D */
 #faClip #fa { left: auto; right: 0; }
 body.dragging #stage iframe { pointer-events: none !important; }
+body.dragging #stage { touch-action: none; }   /* a second finger while the knob is held: no page zoom */
 
 /* the slider: a line across the picture with a knob to take hold of */
 #divider { position: absolute; top: 0; bottom: 0; left: 50%; width: 44px; margin-left: -22px; cursor: ew-resize; touch-action: none; z-index: 3; display: none; outline: none; }
@@ -276,8 +277,10 @@ table.areas td.d { color: var(--muted); font-size: 12px; }
     if (dim !== "2d") dim = "3d";
     if (st.mode === "compare" && dim === "2d" && fl === "all") fl = "main";
     for (const H of [B, A]) { if (H.S.dim !== dim) H.setDim(dim); if (H.S.floor !== fl) H.setFloor(fl); }
-    // Details (?panel=1) open only on the house shown alone; each house at the size it has now, whatever its resize waits for
-    for (const H of [B, A]) { if (H.S.panel && (st.mode === "compare" || H !== leader())) { H.S.panel = false; H.panel(); } H.onResize(); }
+    // Details (?panel=1) shut side by side, else as the house shown has it on both (so both are framed for the same picture);
+    // each house at the size it has now, whatever its own resize waits for
+    details(st.mode !== "compare" && !!leader().S.panel, leader().S.tab);
+    for (const H of [B, A]) H.onResize();
     theme();
     frame();
     setMode(st.mode, false);
@@ -289,6 +292,7 @@ table.areas td.d { color: var(--muted); font-size: 12px; }
   // both together, what a key or a double click would do to one house alone is done to both, or not at all
   function hands(W) {
     W.addEventListener("keydown", e => {
+      if (e.ctrlKey || e.metaKey || e.altKey) { e.stopImmediatePropagation(); return; }     // the browser's own (reload, zoom): not the house's r or 0
       if (st.mode !== "compare" || (e.target && /input|textarea|select/i.test(e.target.tagName))) return;
       if (e.key === "0") frame(); else if (e.key === "2" || e.key === "3") pickDim(e.key + "d"); else if (e.key !== "r" && e.key !== "R") return;   // r: no ruler on one half
       e.preventDefault(); e.stopImmediatePropagation();
@@ -343,24 +347,32 @@ table.areas td.d { color: var(--muted); font-size: 12px; }
     return Math.abs(v.x - f.x) < e && Math.abs(v.y - f.y) < e && Math.abs(v.w - f.w) < e;
   }
   function resized() {                          // the picture has a new size: each house takes it, plans nobody moved are framed for it again
+    rt = 0;
     if (!B) return;
-    const again = untouched();
     for (const H of [B, A]) H.onResize();
-    if (again) frame();
+    if (refit) frame();
+    refit = false;
   }
-  function quiet(H) {                           // nothing picked, measured or opened over one half of the picture
-    H.select(null);
-    if (H.S.ruler) H.setRuler(false);
-    if (H.S.panel) { H.S.panel = false; H.panel(); H.onResize(); }
+  // Details open or shut on both houses, the one not shown too: both are then framed for the same picture
+  function details(open, tab) {
+    for (const H of [B, A]) {
+      if (H.S.panel === open && (tab === undefined || H.S.tab === tab)) continue;
+      H.S.panel = open; if (tab !== undefined) H.S.tab = tab; H.panel(); H.onResize();
+    }
+  }
+  function quiet() {                            // nothing picked, measured or opened over one half of the picture
+    for (const H of [B, A]) { H.select(null); if (H.S.ruler) H.setRuler(false); }
+    details(false);
   }
 
   function tick() {
     requestAnimationFrame(tick);
     const L = leader(), F = other(L), s = L.S;
     if (s.floor !== seen.floor || s.dim !== seen.dim || s.panel !== seen.panel || s.units !== seen.units || s.theme !== seen.theme) {
-      const opened = s.panel && !seen.panel, units = seen.units !== null && s.units !== seen.units, colours = s.theme !== seen.theme;
+      const opened = s.panel && !seen.panel, units = seen.units !== null && s.units !== seen.units, colours = s.theme !== seen.theme, panelled = s.panel !== seen.panel;
       Object.assign(seen, { floor: s.floor, dim: s.dim, panel: s.panel, units: s.units, theme: s.theme });
       if (colours) { theme(); settings(L, F); }          // the bar and the other house take the colours at once, not when next shown
+      if (panelled && st.mode !== "compare") details(!!s.panel, s.tab);
       if (st.mode === "compare" && s.dim === "2d" && s.floor === "all") { pickFloor("main"); return; }
       if (opened && st.changes && window.innerWidth < 1100) { st.changes = false; save(); layout(); }
       if (units) changes();
@@ -393,23 +405,31 @@ table.areas td.d { color: var(--muted); font-size: 12px; }
     };
     anim = requestAnimationFrame(step);
   }
-  let grab = null;                                       // the pointer holding the knob
+  let grab = null, letGo = null;                         // the pointer holding the knob, and how to let go of it
+  function stopDrag() { if (letGo) letGo(); }
   divider.addEventListener("pointerdown", e => {
-    if (st.mode !== "compare" || grab !== null) return;
-    e.preventDefault(); stopWipe(); grab = e.pointerId;
+    if (st.mode !== "compare" || grab !== null || (e.pointerType === "mouse" && e.button !== 0)) return;
+    e.preventDefault();
+    if (anim) { stopWipe(); st.split = clamp(shown, 0.02, 0.98); setSplit(st.split); }       // a hand on the moving knob stops it there
+    grab = e.pointerId;
     try { divider.setPointerCapture(grab); } catch (err) { /* gone already: the listeners on the page below still follow it */ }
     document.body.classList.add("dragging"); divider.focus({ preventScroll: true });
     const r = stage.getBoundingClientRect(), off = e.clientX - (r.left + shown * r.width);
-    const move = ev => { if (ev.pointerId === grab) { st.split = clamp((ev.clientX - off - r.left) / r.width, 0.02, 0.98); setSplit(st.split); } };
-    const ends = [["pointerup", window], ["pointercancel", window], ["lostpointercapture", divider]];
-    const end = ev => {
+    const move = ev => {
       if (ev.pointerId !== grab) return;
-      grab = null; window.removeEventListener("pointermove", move);
-      for (const [t, on] of ends) on.removeEventListener(t, end);
+      if (ev.pointerType === "mouse" && !(ev.buttons & 1)) { end(); return; }      // the button came up where this page could not see it
+      st.split = clamp((ev.clientX - off - r.left) / r.width, 0.02, 0.98); setSplit(st.split);
+    };
+    const up = ev => { if (ev.pointerId === grab) end(); };
+    const ends = [["pointerup", window, up], ["pointercancel", window, up], ["lostpointercapture", divider, up], ["blur", window, null]];
+    const end = () => {
+      grab = null; letGo = null; window.removeEventListener("pointermove", move);
+      for (const [t, on, f] of ends) on.removeEventListener(t, f || end);
       document.body.classList.remove("dragging"); save();
     };
+    letGo = end;
     window.addEventListener("pointermove", move);
-    for (const [t, on] of ends) on.addEventListener(t, end);
+    for (const [t, on, f] of ends) on.addEventListener(t, f || end);
   });
   divider.addEventListener("keydown", e => {
     const d = { ArrowLeft: -0.05, ArrowRight: 0.05, Home: -1, End: 1 }[e.key];
@@ -419,26 +439,21 @@ table.areas td.d { color: var(--muted); font-size: 12px; }
 
   // ---- before, both, after --------------------------------------------------------------------------
   function setMode(m, animate) {
-    const L0 = B ? leader() : null;
+    stopDrag();
+    const L0 = B ? leader() : null, again = !!B && untouched();
     st.mode = m; save();
     if (!B) { bar(); return; }
     const L = leader(), F = other(L);
-    if (m === "compare") for (const H of [B, A]) quiet(H);
-    else if (L !== L0) carry(L0, L);
+    if (m === "compare") quiet(); else details(!!L0.S.panel, L0.S.tab);    // Details shut side by side; alone, as it was
     if (L !== L0) align(L0, L); else align(L, F);                 // the page coming into sight starts where the other was
     for (const W of [WB, WA]) { W.noPick = m === "compare"; W.document.documentElement.classList.toggle("cmp", m === "compare"); }
     fb.style.pointerEvents = m === "after" ? "none" : "auto";
-    fa.style.pointerEvents = m === "after" ? "auto" : "none";        // both together: the hand works in the old house, the new one follows
+    fa.style.pointerEvents = clip.style.pointerEvents = m === "after" ? "auto" : "none";   // both together: the hand works in the old house, the new one follows
     fa.tabIndex = m === "after" ? 0 : -1; fb.tabIndex = m === "after" ? -1 : 0;
     document.body.classList.toggle("cmp", m === "compare");
     slide(m === "before" ? 1 : m === "after" ? 0 : st.split, animate);
-    if (m === "compare" && L.S.dim === "2d" && L.S.floor === "all") pickFloor("main");
+    if (m === "compare" && L.S.dim === "2d" && L.S.floor === "all") pickFloor("main"); else if (again) frame();
     caption(); bar();
-  }
-
-  function carry(from, to) {                    // one house alone after the other: Details as it was, on the same page of it
-    if (to.S.panel === from.S.panel && to.S.tab === from.S.tab) return;
-    to.S.panel = from.S.panel; to.S.tab = from.S.tab; to.panel(); to.onResize();
   }
 
   // ---- floors, 2D and 3D ------------------------------------------------------------------------------
@@ -470,13 +485,18 @@ table.areas td.d { color: var(--muted); font-size: 12px; }
   document.querySelectorAll("#dimSeg button").forEach(b => { b.onclick = () => { if (B) pickDim(b.dataset.dim); }; });
   $("detailsBtn").onclick = () => {
     if (!B) return;
-    const H = leader(); H.S.panel = !H.S.panel;
-    if (H.S.panel && st.changes && window.innerWidth < 1100) { st.changes = false; save(); layout(); }
-    H.panel(); H.onResize(); bar();
+    const open = !leader().S.panel, again = untouched();
+    if (open && st.changes && window.innerWidth < 1100) { st.changes = false; save(); layout(); }
+    details(open, leader().S.tab);
+    if (again) frame();
+    bar();
   };
   $("changesBtn").onclick = () => {
+    const again = !!B && untouched();
     st.changes = !st.changes; save(); layout();
-    if (st.changes && B && window.innerWidth < 1100) { const H = leader(); if (H.S.panel) { H.S.panel = false; H.panel(); H.onResize(); bar(); } }   // not both over the picture
+    if (st.changes && B && window.innerWidth < 1100 && leader().S.panel) details(false);    // not both over the picture
+    if (again) frame();
+    if (B) bar();
   };
   $("changesClose").onclick = () => { st.changes = false; save(); layout(); };
 
@@ -507,8 +527,8 @@ table.areas td.d { color: var(--muted); font-size: 12px; }
     setSplit(shown);
   }
   // a new size of the picture (the window, the list opening or shutting, the bar wrapping): today's frame takes it at once, the houses a moment later
-  let rt = 0;
-  const sized = () => { setSplit(shown); clearTimeout(rt); rt = setTimeout(resized, 90); };
+  let rt = 0, refit = false;                    // refit: the plans were untouched when the size began to change (before the houses' own resize moves them)
+  const sized = () => { setSplit(shown); if (!rt) refit = untouched(); clearTimeout(rt); rt = setTimeout(resized, 90); };
   if (window.ResizeObserver) new ResizeObserver(sized).observe(stage); else window.addEventListener("resize", sized);
 
   // ---- what changed ----------------------------------------------------------------------------------
